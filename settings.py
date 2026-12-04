@@ -4,6 +4,10 @@ from mintedge import Service
 
 
 """SIMULATION"""
+POLICY = "closest_greedy"  # "closest_greedy" or "energy_aware"
+# Only for energy_aware:
+IMPORTANCE_LAMBDA = 0.0  # W, weight of the server importance in the pick rule
+CONSOLIDATE = True  # whether to try to empty servers after placing the flows
 USE_PREDICTOR = False
 MEASUREMENT_INTERVAL = 1  # seconds
 ORCHESTRATOR_INTERVAL = 60  # how often the orchestrator updates the allocation
@@ -53,8 +57,8 @@ ROUTES_FILE = "./scenario/Luxembourg.rou.xml"
 # The number of cars, pedestrians and stationary users is only considered if
 # RANDOM_ROUTES is True
 NUMBER_OF_CARS = 2500
-NUMBER_OF_PEOPLE = 500
-NUMBER_OF_STATIONARY = 100
+NUMBER_OF_PEOPLE = 0
+NUMBER_OF_STATIONARY = 0
 
 # The user count distribution expresses the share of active users over the total
 # for each hour of the day. You can combine this with RANDOM_ROUTES to generate
@@ -103,17 +107,18 @@ SERVERS = [
 # Data from OpenSpecPower
 
 """SERVICES"""
-CAR_SERVICES = ["connected_vehicles"]
-PEDESTRIAN_SERVICES = ["augmented_reality", "virtual_reality"]
-STATIONARY_SERVICES = ["video_analysis"]
+CAR_SERVICES = ["connected_vehicles", "navigation", "infotainment"]
+PEDESTRIAN_SERVICES = []
+STATIONARY_SERVICES = []
 
 SERVICES = [
-    # name, workload(ops/s), lambda(req/s), vin(bytes), vout(bytes), delay_budget(seconds)
+    # name, workload(ops/req), lambda(req/s), vin(bytes), vout(bytes), delay_budget(seconds)
+    # vout is 0: the time to return results is assumed negligible (project brief)
     #
-    # CONNECTED VEHICLES
-    Service("connected_vehicles", 14000, 10, 1600, 100, 5e-3),
-    # AUGMENTED REALITY
-    Service("augmented_reality", 50000, 0.5, 1500 * 1024, 25 * 1024, 15e-3),
-    # VIDEO ANALYSIS
-    Service("video_analysis", 30000, 6, 1500 * 1024, 20, 30e-3),
+    # CONNECTED VEHICLES (safety)
+    Service("connected_vehicles", 14000, 10, 1600, 0, 5e-3),
+    # NAVIGATION / HD MAP
+    Service("navigation", 50000, 1, 50 * 1000, 0, 50e-3),
+    # INFOTAINMENT
+    Service("infotainment", 30000, 1, 100 * 1000, 0, 200e-3),
 ]

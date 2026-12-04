@@ -11,9 +11,11 @@ from simpy.core import Environment
 import settings
 from mintedge import (
     AllocationStrategy,
+    EnergyAwareAllocation,
     EnergyMeter,
     IdealPredictor,
     Infrastructure,
+    MintEDGEAllocationError,
     MobilityManager,
 )
 
@@ -57,7 +59,7 @@ class Orchestrator:
         self.alloc_mat = self.initialize_allocation_matrix()
         self.demand_mat = self.initialize_demand_matrix()
         self.predictor = IdealPredictor(infr, mob_mngr, env)
-        self.alloc_strategy = AllocationStrategy(infr)
+        self.alloc_strategy = self._create_strategy(infr)
 
         # KPI related
         self.kpis = self._initialize_measurements()
@@ -76,6 +78,18 @@ class Orchestrator:
         # Run energy meters processes
         env.process(self.em_servers.run(env))
         env.process(self.em_links.run(env))
+
+    def _create_strategy(self, infr: Infrastructure) -> AllocationStrategy:
+        """Creates the allocation strategy selected in settings.POLICY"""
+        policies = {
+            "closest_greedy": AllocationStrategy,
+            "energy_aware": EnergyAwareAllocation,
+        }
+        if settings.POLICY not in policies:
+            raise ValueError(
+                f"Unknown POLICY '{settings.POLICY}'. Options: {list(policies)}"
+            )
+        return policies[settings.POLICY](infr)
 
     def run(self, env: Environment):
         """Starts the orchestrator process
@@ -107,18 +121,24 @@ class Orchestrator:
                 new_demand_mat = self._get_max_acceptable(new_demand_mat)
 
                 # New Resource Allocation
-                (
-                    status_vec,
-                    assig_mat,
-                    alloc_mat,
-                ) = self.alloc_strategy.get_allocation(new_demand_mat)
-
-                # Place resources as computed by the allocation strategy
-                self.allocate(new_demand_mat, status_vec, assig_mat, alloc_mat)
-                # Update current allocation
-                self.status_vec = status_vec
-                self.assig_mat = assig_mat
-                self.alloc_mat = alloc_mat
+                try:
+                    (
+                        status_vec,
+                        assig_mat,
+                        alloc_mat,
+                    ) = self.alloc_strategy.get_allocation(new_demand_mat)
+                except MintEDGEAllocationError as e:
+                    if not self.infr.assig_mat:
+                        raise  # there is no previous allocation to keep
+                    # Keep the previous allocation, what does not fit is rejected
+                    print(f"{env.now}: allocation failed, keeping the last one: {e}")
+                else:
+                    # Place resources as computed by the allocation strategy
+                    self.allocate(new_demand_mat, status_vec, assig_mat, alloc_mat)
+                    # Update current allocation
+                    self.status_vec = status_vec
+                    self.assig_mat = assig_mat
+                    self.alloc_mat = alloc_mat
 
             # Gather and store kpis
             self.save_kpis(int(env.now))
@@ -338,6 +358,9 @@ class Orchestrator:
                         new_data[k] = 0
                 else:
                     new_data[k] = None if math.isinf(v) else v
+        # Get KPIs from the allocation strategy, if it has any
+        new_data.update(getattr(self.alloc_strategy, "last_stats", {}))
+
         # Transform dictionary to dataframe and append it to the measurements
         new_row = pd.DataFrame.from_dict(
             new_data, orient="index", columns=[str(self.env.now)]
@@ -414,6 +437,7 @@ class Orchestrator:
                 for bs in bss
                 if self.infr.bss[bs].server is not None
             ]
+            + list(getattr(self.alloc_strategy, "last_stats", {}))
         )
 
         return pd.DataFrame(columns=kpis)

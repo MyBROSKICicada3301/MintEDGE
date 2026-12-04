@@ -1,7 +1,9 @@
+import zlib
 from abc import ABC, abstractmethod
 from typing import Dict
 
 import libsumo
+import numpy as np
 import simpy
 
 import settings
@@ -25,6 +27,7 @@ class User(ABC):
         "bs",
         "lmbda",
         "start_time",
+        "rng",
     ]
 
     def __init__(
@@ -53,6 +56,13 @@ class User(ABC):
 
         self.start_time = start_time
 
+        # Own request stream, seeded from (seed, user id), so that the traffic
+        # does not depend on the allocation policy. crc32 is stable across runs,
+        # unlike hash().
+        from mintedge import SEED
+
+        self.rng = np.random.default_rng([SEED, zlib.crc32(self.id.encode())])
+
     @abstractmethod
     def _set_lmbda(self) -> Dict["Service", int]:
         """Set the lambda for each service.
@@ -62,8 +72,6 @@ class User(ABC):
         """
 
     def run(self, env):
-        from mintedge import Location, RAND_NUM_GEN
-
         while env.now < self.start_time:
             yield env.timeout(1)
 
@@ -86,10 +94,12 @@ class User(ABC):
             for a in self.lmbda:
                 if self.lmbda[a] > 0:
                     ends += self.infr.send_requests(
-                        env, self.bs, a, RAND_NUM_GEN.poisson(self.lmbda[a])
+                        env, self.bs, a, self.rng.poisson(self.lmbda[a])
                     )
+            # Without a server, wait the same second as a served user would, at the
+            # same point of the loop, so that timing does not depend on the policy
             if not ends:
-                yield env.timeout(1)
+                ends = [env.timeout(1)]
 
         # It's deadtime. Kill it
         self.bs.users.remove(self)

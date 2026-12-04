@@ -324,6 +324,42 @@ class BaseStation:
         """
         return input_size / self.get_user_rate(user)
 
+    def get_airtime_load(self, services: Dict[str, Service]) -> float:
+        """Share of the uplink airtime (rho) needed by the connected users: the
+        sum over users of offered bits per second / user rate. Values of 1 or
+        more mean that the cell is overloaded.
+        Args:
+            services (Dict[str, Service]): The services, by name.
+        Returns:
+            float: The airtime load of the Base Station.
+        """
+        return sum(
+            sum(lmbda * services[a].input_size for a, lmbda in u.lmbda.items())
+            / self.get_user_rate(u)
+            for u in self.users
+        )
+
+    def get_radio_delays(
+        self, users: List[User], input_size: int, services: Dict[str, Service]
+    ) -> List[float]:
+        """Uplink delay of a request for each of the given users, including the
+        airtime shared with the rest of the cell: t_tx / (1 - rho).
+        Used both for the delay KPIs and for the feasibility check of the
+        allocation strategies, so that the two always agree.
+        Args:
+            users (List[User]): Users connected to this Base Station.
+            input_size (int): The size of the request in bits.
+            services (Dict[str, Service]): The services, by name.
+        Returns:
+            List[float]: Delay in seconds per user (inf if overloaded).
+        """
+        if input_size == 0:
+            return [0.0] * len(users)
+        rho = self.get_airtime_load(services)
+        if rho >= 1:
+            return [math.inf] * len(users)
+        return [self.get_delay(u, input_size) / (1 - rho) for u in users]
+
     def set_edge_server(self, edge_server: EdgeServer):
         """Sets the edge server connected to this BS.
         Args:
@@ -643,7 +679,8 @@ class Infrastructure:
             self._register_server_utilization(env, dst)
             attended_req += fitting_req + rejected
 
-        if attended_req < req - 1:  # missing one is fine. Rounding errors.
+        # Anything not sent to a server is a rejection (also a single request)
+        if attended_req < req:
             src_a = f"{src}_{serv}"
             if f"rejected_req_{src_a}" in self.kpis[env.now]:
                 self.kpis[env.now][f"rejected_req_{src_a}"] += req - attended_req
@@ -678,27 +715,27 @@ class Infrastructure:
             Tuple[int, int]: Number of requests attended and
                 number of rejected requests.
         """
+        # Requests that fit in the server (never more than were sent, never negative)
         avail_cap = self.bss[dst].server.get_avail_cap_bs_serv(src, self.services[serv])
         fitting_req = math.floor(avail_cap / self.services[serv].workload)
+        fitting_req = max(0, min(total_req, fitting_req))
 
-        rejected_s = total_req - fitting_req if fitting_req < total_req else 0
-        # Reject requests if they do not fit in the backhaul
-        rejected_l = 0
+        # Of those, keep only the ones that also fit in the backhaul
         if dst != src.name:
-            avail_cap = self.get_path_avail_cap(src, self.bss[dst])
-
-            fitting_req_l = round(
-                avail_cap
+            avail_bps = self.get_path_avail_cap(src, self.bss[dst])
+            fitting_req_l = math.floor(
+                avail_bps
                 / (self.services[serv].input_size + self.services[serv].output_size)
             )
-            if fitting_req_l < fitting_req:
-                rejected_l = fitting_req - fitting_req_l
+            fitting_req = max(0, min(fitting_req, fitting_req_l))
 
-        rejected = rejected_s + rejected_l
+        rejected = total_req - fitting_req
         self._register_rejections(env, src, serv, rejected)
-        return total_req - rejected, rejected
+        return fitting_req, rejected
 
-    def _compute_delays(self, src: BaseStation, dst: BaseStation, a: str, req: int):
+    def _compute_delays(
+        self, src: BaseStation, dst: BaseStation, a: str, req: int, cpu_share: float
+    ):
         """Computes the delays of a batch of requests sent to the same BS at
         the same time and attended by the same edge server. The delays are
         added to the KPIs dictionary.
@@ -708,6 +745,7 @@ class Infrastructure:
             dst (BaseStation): Destination Base Station.
             a (str): Service name to which the requests belong to.
             req (int): Number of requests.
+            cpu_share (float): CPU share of the service when they were sent.
         """
         if self.env.now not in self.kpis:
             self.kpis[self.env.now] = {}
@@ -716,9 +754,9 @@ class Infrastructure:
         # --- Per-user RAN input delay (only users requesting service 'a') ---
         active_users_src = [u for u in src.users if u.lmbda.get(a, 0) > 0]
         if active_users_src:
-            per_user_delays = [
-                src.get_delay(u, self.services[a].input_size) for u in active_users_src
-            ]
+            per_user_delays = src.get_radio_delays(
+                active_users_src, self.services[a].input_size, self.services
+            )
             t_u = sum(per_user_delays) / len(per_user_delays)
         else:
             # fallback if no user-specific info
@@ -733,7 +771,7 @@ class Infrastructure:
             t_o = self.get_path_out_delay(dst, src, self.services[a])
 
         # --- Computing delay ---
-        t_c = dst.server.get_delay(self.beta[a][dst.name], self.services[a])
+        t_c = dst.server.get_delay(cpu_share, self.services[a])
 
         # t_d = dst.get_delay(self.services[a].output_size)  # RAN output delay
         # --- Per-user RAN output delay (only users at dst requesting service 'a') ---
@@ -786,8 +824,10 @@ class Infrastructure:
             req (int): Number of requests.
         """
 
+        # The allocation may change before the requests complete
+        cpu_share = self.beta[a][dst.name]
         yield env.timeout(1)
-        self._compute_delays(src, dst, a, req)
+        self._compute_delays(src, dst, a, req, cpu_share)
         # print(f"{env.now}: Completed {req} requests to {src.name}.")
 
         # Release resources in the edge server

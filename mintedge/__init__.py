@@ -10,7 +10,8 @@ from .energy import (
 )
 from .infrastructure import Infrastructure, EdgeServer, BaseStation, Link
 from .demand_predictor import IdealPredictor
-from .allocation_strategy import AllocationStrategy
+from .allocation_strategy import AllocationStrategy, MintEDGEAllocationError
+from .energy_aware_allocation import EnergyAwareAllocation
 from .orchestrator import Orchestrator
 from .simulation import Simulation
 
