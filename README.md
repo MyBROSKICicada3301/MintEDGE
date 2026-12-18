@@ -1,4 +1,64 @@
-## This project has been migrated to Codeberg: https://codeberg.org/blasf1/MintEDGE
+# MintEDGE (Group 1): energy-aware edge orchestrator for connected vehicles
+
+Project for the Wireless Communications track of the Cyber-Physical Systems course at the University of Twente, by Nikolaos Diamantopoulos (s2929880) and Shishir Sudeesh Nambiar (s3372871).
+
+We built an orchestrator (EnergyAware) that decides which edge server handles the requests of each base station and how much CPU each gets, so that tasks meet their deadlines with as few servers switched on as possible. We compare it with MintEDGE's built-in greedy policy, which sends requests to the closest server.
+
+This repository is based on [MintEDGE](https://codeberg.org/blasf1/MintEDGE) by Blas Gómez (MIT licence). The original documentation is below our part.
+
+## How EnergyAware works
+
+Every 60 s, for each base station and service:
+
+1. **Feasibility filter.** A server is a candidate only if radio delay (Shannon rate with shared airtime, worst user in the cell) + backhaul + compute time fits the deadline, and the server and backhaul path have enough free capacity.
+2. **Pick rule.** Use servers that are already on first, then standby servers (on but empty), and only then wake an off server with the highest importance. Among those, pick the lowest cost = extra power + λ × importance × extra CPU share.
+3. **Switch-off.** A server goes off after 180 s in standby, the break-even point for the energy it costs to switch off and on again.
+
+The code is in `mintedge/energy_aware_allocation.py`. The design decisions are in `docs/DESIGN.md` and the one-page slide is `docs/allocation.pdf`.
+
+## Results
+
+1200 s runs in Maastricht (Vodafone base stations, 20 edge servers, about 320 cars, seed 1):
+
+| Scenario | Greedy (kJ) | EnergyAware (kJ) | Saving |
+|---|---|---|---|
+| Default | 8754 | 6256 | 29 % |
+| 1000 cars | 6775 | 3324 | 51 % |
+| 5000 cars | 12153 | 11332 | 7 % |
+| 10 servers | 5959 | 5550 | 7 % |
+| Double server capacity | 7174 | 3840 | 46 % |
+| KPN base stations | 7409 | 5955 | 20 % |
+| Enschede and Hengelo | 12656 | 7258 | 43 % |
+
+Acceptance is the same or better for EnergyAware in these scenarios, except Enschede (about 2 points lower). When the radio becomes the bottleneck (20 MHz bandwidth or path loss exponent 2.5), EnergyAware rejects too much, because it checks only the worst user in a cell. All runs, including seeds 2 and 3 and the radio runs, are in `results/summary.txt`.
+
+## Running it
+
+Set up as in the original installation steps below (Linux or WSL: Python packages from `requirements.txt` and SUMO), then from the root of the repo:
+
+```bash
+git clone https://github.com/MyBROSKICicada3301/MintEDGE-Group1.git
+cd MintEDGE-Group1
+python scripts/run.py POLICY=energy_aware --seed 1 --time 1200   # one run
+bash scripts/run_all.sh                                          # main experiments, about 1 hour
+bash scripts/run_demo.sh                                         # extra experiments, about 1.5 hours
+python scripts/summary.py results/*.csv                          # compare all results
+```
+
+`scripts/run.py` changes any setting from `settings.py` for one run (`NAME=value`) and saves the result to `results/`. `POLICY` is `closest_greedy` or `energy_aware`, and `IMPORTANCE_LAMBDA` sets λ in watts.
+
+## Our changes to the simulator
+
+- Same seed now gives the same traffic (SUMO was started with `--random`), and mobility and requests use separate random streams.
+- Fixed negative request counts when a backhaul link is full.
+- Radio delay uses the per-user Shannon rate and the shared airtime of the cell.
+- Only car services (safety 5 ms, navigation 50 ms, infotainment 200 ms), return delay assumed negligible.
+- Logging: one link per pair of base stations, real maximum delay, mean and 95th percentile delay per service, backhaul link use, and a rerun overwrites its result file.
+
+---
+
+# Original MintEDGE documentation
+
 
 <p align="left">
   <img src="https://private-user-images.githubusercontent.com/16418104/520178411-88eb652d-049e-48e4-af4a-7c2a9423b74b.svg?jwt=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJnaXRodWIuY29tIiwiYXVkIjoicmF3LmdpdGh1YnVzZXJjb250ZW50LmNvbSIsImtleSI6ImtleTUiLCJleHAiOjE3Njg0OTIyNTIsIm5iZiI6MTc2ODQ5MTk1MiwicGF0aCI6Ii8xNjQxODEwNC81MjAxNzg0MTEtODhlYjY1MmQtMDQ5ZS00OGU0LWFmNGEtN2MyYTk0MjNiNzRiLnN2Zz9YLUFtei1BbGdvcml0aG09QVdTNC1ITUFDLVNIQTI1NiZYLUFtei1DcmVkZW50aWFsPUFLSUFWQ09EWUxTQTUzUFFLNFpBJTJGMjAyNjAxMTUlMkZ1cy1lYXN0LTElMkZzMyUyRmF3czRfcmVxdWVzdCZYLUFtei1EYXRlPTIwMjYwMTE1VDE1NDU1MlomWC1BbXotRXhwaXJlcz0zMDAmWC1BbXotU2lnbmF0dXJlPTBkMWQ4ZjY5YjhkMzg1NDU0ZmJmZDk1ODNjNzQwYTMzZmMwMzY3YTA4OGEzY2EzNTMxZTE0N2Y4MTVhZmU0MTYmWC1BbXotU2lnbmVkSGVhZGVycz1ob3N0In0.EBTTaEq533FI2fpRPU4EW6qvgQdYKBGgYwXQuYnA3xQ#gh-light-mode-only" />
